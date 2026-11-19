@@ -386,6 +386,11 @@ def mock_jira_fetcher():
     }
 
     # Configure edit_comment
+    mock_fetcher.delete_comment.return_value = {
+        "success": True,
+        "issue_key": "TEST-123",
+        "comment_id": "10001",
+    }
     mock_fetcher.edit_comment.return_value = {
         "id": "10001",
         "body": "Updated comment body",
@@ -480,7 +485,9 @@ def test_jira_mcp(mock_jira_fetcher, mock_base_jira_config):
         create_sprint,
         delete_issue,
         download_attachments,
+        delete_comment,
         edit_comment,
+        get_comments,
         get_agile_boards,
         get_all_projects,
         get_board_issues,
@@ -575,6 +582,8 @@ def test_jira_mcp(mock_jira_fetcher, mock_base_jira_config):
     jira_sub_mcp.add_tool(move_issues_to_backlog)
     jira_sub_mcp.add_tool(add_comment)
     jira_sub_mcp.add_tool(edit_comment)
+    jira_sub_mcp.add_tool(delete_comment)
+    jira_sub_mcp.add_tool(get_comments)
     jira_sub_mcp.add_tool(add_worklog)
     jira_sub_mcp.add_tool(link_to_epic)
     jira_sub_mcp.add_tool(create_issue_link)
@@ -3861,6 +3870,32 @@ async def test_add_comment_public_true_keeps_servicedesk_routing(
     mock_jira_fetcher.add_comment.assert_called_once_with(
         "TEST-123", "Test comment body", None, public=True
     )
+
+
+@pytest.mark.anyio
+async def test_get_comments(jira_client, mock_jira_fetcher):
+    """Test get_comments passes the limit through and wraps the list."""
+    response = await jira_client.call_tool(
+        "jira_get_comments", {"issue_key": "TEST-123", "limit": 5}
+    )
+
+    mock_jira_fetcher.get_issue_comments.assert_called_once_with("TEST-123", 5)
+    result = json.loads(response.content[0].text)
+    assert isinstance(result["comments"], list)
+    assert result["comments"]
+    assert "id" in result["comments"][0]
+
+
+@pytest.mark.anyio
+async def test_delete_comment(jira_client, mock_jira_fetcher):
+    """Test delete_comment passes the issue key and comment ID through."""
+    response = await jira_client.call_tool(
+        "jira_delete_comment", {"issue_key": "TEST-123", "comment_id": "10001"}
+    )
+
+    mock_jira_fetcher.delete_comment.assert_called_once_with("TEST-123", "10001")
+    result = json.loads(response.content[0].text)
+    assert result == {"success": True, "issue_key": "TEST-123", "comment_id": "10001"}
 
 
 @pytest.mark.anyio

@@ -312,6 +312,7 @@ def test_jira_cloud_library_calls_encode_path_segments(
     fetcher = _jira()
     for call in (
         lambda: fetcher.edit_comment("ALLOWED-1", "1/x", "b"),
+        lambda: fetcher.delete_comment("ALLOWED-1", "2/x"),
         lambda: fetcher.get_field_contexts("customfield_1/x"),
         lambda: fetcher.get_field_options("customfield_1", context_id="2/x"),
     ):
@@ -321,6 +322,7 @@ def test_jira_cloud_library_calls_encode_path_segments(
             pass
     paths = [p for _, p in sent]
     assert any(p.startswith("/rest/api/3/issue/ALLOWED-1/comment/1%2Fx") for p in paths)
+    assert any(p.startswith("/rest/api/3/issue/ALLOWED-1/comment/2%2Fx") for p in paths)
     assert any(
         p.startswith("/rest/api/3/field/customfield_1%2Fx/context") for p in paths
     )

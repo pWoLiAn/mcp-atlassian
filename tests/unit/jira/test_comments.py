@@ -597,6 +597,86 @@ class TestCommentsMixin:
         assert result == "h1. Hello"
         server_comments_mixin.preprocessor.markdown_to_jira.assert_called_once()
 
+    def test_delete_comment_cloud(self, comments_mixin):
+        """Test delete_comment on Cloud uses DELETE /rest/api/3/."""
+        comments_mixin._delete_api3 = Mock(return_value=None)
+
+        result = comments_mixin.delete_comment("TEST-123", "10001")
+
+        comments_mixin._delete_api3.assert_called_once_with(
+            "issue/TEST-123/comment/10001"
+        )
+        assert result == {
+            "success": True,
+            "issue_key": "TEST-123",
+            "comment_id": "10001",
+        }
+
+    def test_delete_comment_server(self, server_comments_mixin):
+        """Test delete_comment on Server/DC uses DELETE /rest/api/2/."""
+        server_comments_mixin.jira.resource_url = Mock(
+            side_effect=lambda resource: f"rest/api/2/{resource}"
+        )
+        server_comments_mixin.jira.delete = Mock(return_value=None)
+
+        result = server_comments_mixin.delete_comment("TEST-123", "10001")
+
+        server_comments_mixin.jira.delete.assert_called_once_with(
+            "rest/api/2/issue/TEST-123/comment/10001"
+        )
+        assert result["success"] is True
+        assert result["comment_id"] == "10001"
+
+    def test_delete_comment_encodes_path_segments(self, comments_mixin):
+        """A comment ID cannot escape its path segment."""
+        comments_mixin._delete_api3 = Mock(return_value=None)
+
+        comments_mixin.delete_comment("TEST-123", "1/x")
+
+        comments_mixin._delete_api3.assert_called_once_with(
+            "issue/TEST-123/comment/1%2Fx"
+        )
+
+    def test_delete_comment_not_found(self, comments_mixin):
+        """Test delete_comment raises on 404."""
+        mock_response = Mock()
+        mock_response.status_code = 404
+        comments_mixin._delete_api3 = Mock(
+            side_effect=HTTPError(response=mock_response)
+        )
+
+        with pytest.raises(Exception, match="not found"):
+            comments_mixin.delete_comment("TEST-123", "99999")
+
+    def test_delete_comment_forbidden(self, comments_mixin):
+        """Test delete_comment raises on 403."""
+        mock_response = Mock()
+        mock_response.status_code = 403
+        comments_mixin._delete_api3 = Mock(
+            side_effect=HTTPError(response=mock_response)
+        )
+
+        with pytest.raises(Exception, match="Permission denied"):
+            comments_mixin.delete_comment("TEST-123", "10001")
+
+    def test_delete_comment_other_http_error(self, comments_mixin):
+        """Test delete_comment wraps other HTTP errors."""
+        mock_response = Mock()
+        mock_response.status_code = 500
+        comments_mixin._delete_api3 = Mock(
+            side_effect=HTTPError(response=mock_response)
+        )
+
+        with pytest.raises(Exception, match="Error deleting comment"):
+            comments_mixin.delete_comment("TEST-123", "10001")
+
+    def test_delete_comment_generic_error(self, comments_mixin):
+        """Test delete_comment wraps generic errors."""
+        comments_mixin._delete_api3 = Mock(side_effect=Exception("Connection timeout"))
+
+        with pytest.raises(Exception, match="Error deleting comment"):
+            comments_mixin.delete_comment("TEST-123", "10001")
+
     def test_add_comment_server_sends_string(self, server_comments_mixin):
         """Server/DC add_comment sends wiki markup string to API."""
         server_comments_mixin.jira.issue_add_comment.return_value = {
@@ -1050,6 +1130,35 @@ class TestInternalOnlyProjectsGuard:
         guarded_mixin.jira.get.return_value = response
         with pytest.raises(ValueError, match="PUBLIC"):
             guarded_mixin.edit_comment("CC-1", "5", "Updated text")
+
+    # --- delete_comment ---
+
+    def test_delete_comment_unlisted_project_skips_visibility_fetch(
+        self, guarded_mixin
+    ):
+        """An unlisted project never pays the extra ServiceDesk lookup."""
+        guarded_mixin._delete_api3 = Mock(return_value=None)
+        result = guarded_mixin.delete_comment("TEST-1", "1")
+        guarded_mixin.jira.get.assert_not_called()
+        guarded_mixin._delete_api3.assert_called_once()
+        assert result["comment_id"] == "1"
+
+    def test_delete_comment_internal_only_rejects_public_comment(self, guarded_mixin):
+        """Listed project + currently-public target comment is rejected."""
+        guarded_mixin.jira.get.return_value = {"id": "5", "public": True}
+        guarded_mixin._delete_api3 = Mock(return_value=None)
+        with pytest.raises(ValueError, match="may not delete public comments"):
+            guarded_mixin.delete_comment("CC-1", "5")
+        guarded_mixin._delete_api3.assert_not_called()
+
+    def test_delete_comment_internal_only_accepts_internal_comment(self, guarded_mixin):
+        """Listed project + currently-internal target comment is deleted."""
+        guarded_mixin.jira.get.return_value = {"id": "5", "public": False}
+        guarded_mixin._delete_api3 = Mock(return_value=None)
+        result = guarded_mixin.delete_comment("CC-1", "5")
+        guarded_mixin.jira.get.assert_called_once()
+        guarded_mixin._delete_api3.assert_called_once()
+        assert result["success"] is True
 
 
 class TestInternalOnlyNonRequestIssues:

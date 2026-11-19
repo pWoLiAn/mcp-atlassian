@@ -2803,6 +2803,44 @@ async def move_issue(
 
 
 @jira_mcp.tool(
+    tags={"jira", "read", "toolset:jira_comments"},
+    annotations={"title": "Get Comments", "readOnlyHint": True},
+)
+async def get_comments(
+    ctx: Context,
+    issue_key: Annotated[
+        str,
+        Field(
+            description="Jira issue key (e.g., 'PROJ-123', 'ACV2-642')",
+            pattern=ISSUE_KEY_PATTERN,
+        ),
+    ],
+    limit: Annotated[
+        int,
+        Field(
+            description="Maximum number of comments to return",
+            default=50,
+            ge=1,
+            le=1000,
+        ),
+    ] = 50,
+) -> str:
+    """Get the comments on a Jira issue, oldest first.
+
+    Args:
+        ctx: The FastMCP context.
+        issue_key: Jira issue key.
+        limit: Maximum number of comments to return.
+
+    Returns:
+        JSON string with the comments (id, body, created, updated, author).
+    """
+    jira = await get_jira_fetcher(ctx)
+    comments = await run_fetcher_call(jira.get_issue_comments, issue_key, limit)
+    return json.dumps({"comments": comments}, indent=2, ensure_ascii=False)
+
+
+@jira_mcp.tool(
     tags={"jira", "write", "toolset:jira_comments"},
     annotations={"title": "Add Comment", "destructiveHint": False},
 )
@@ -2947,6 +2985,48 @@ async def edit_comment(
     result = await run_fetcher_call(
         jira.edit_comment, issue_key, comment_id, body, visibility_dict
     )
+    return json.dumps(result, indent=2, ensure_ascii=False)
+
+
+@jira_mcp.tool(
+    tags={"jira", "write", "toolset:jira_comments"},
+    annotations={"title": "Delete Comment", "destructiveHint": True},
+)
+@check_write_access
+async def delete_comment(
+    ctx: Context,
+    issue_key: Annotated[
+        str,
+        Field(
+            description="Jira issue key (e.g., 'PROJ-123', 'ACV2-642')",
+            pattern=ISSUE_KEY_PATTERN,
+        ),
+    ],
+    comment_id: Annotated[
+        str,
+        Field(
+            description="The ID of the comment to delete", pattern=NUMERIC_ID_PATTERN
+        ),
+    ],
+) -> str:
+    """Delete a comment from a Jira issue.
+
+    Args:
+        ctx: The FastMCP context.
+        issue_key: Jira issue key.
+        comment_id: The ID of the comment to delete.
+
+    Returns:
+        JSON string confirming the deletion.
+
+    Raises:
+        ValueError: If in read-only mode, Jira client unavailable, or
+            the issue's project is listed in JIRA_INTERNAL_ONLY_PROJECTS
+            and the target comment is currently public (customer-visible)
+            — deleting public comments there is blocked server-side.
+    """
+    jira = await get_jira_fetcher(ctx)
+    result = await run_fetcher_call(jira.delete_comment, issue_key, comment_id)
     return json.dumps(result, indent=2, ensure_ascii=False)
 
 

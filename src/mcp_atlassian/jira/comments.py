@@ -3,6 +3,7 @@
 Internal-only guard (JIRA_INTERNAL_ONLY_PROJECTS) coverage map:
 
 - Guarded routes: add_comment (here), edit_comment (here),
+  delete_comment (here),
   transition_issue's comment argument (transitions.py), and
   create_issue_link's comment payload (links.py).
 - Known non-covered route: add_worklog's comment (worklog.py) is left
@@ -327,9 +328,11 @@ class CommentsMixin(JiraClient):
                 f"{issue_key} is in an internal-only project): {e}"
             ) from e
 
-    def _enforce_internal_only_edit(self, issue_key: str, comment_id: str) -> None:
-        """Reject edit_comment calls that would modify a public comment on a
-        project listed in JIRA_INTERNAL_ONLY_PROJECTS.
+    def _enforce_internal_only_edit(
+        self, issue_key: str, comment_id: str, action: str = "edit"
+    ) -> None:
+        """Reject edit_comment/delete_comment calls that would modify a public
+        comment on a project listed in JIRA_INTERNAL_ONLY_PROJECTS.
 
         This closes the gap the client-side PreToolUse hook cannot cover:
         the hook can inspect the arguments of an edit_comment call, but not
@@ -338,7 +341,8 @@ class CommentsMixin(JiraClient):
 
         Args:
             issue_key: The issue key (e.g. 'CC-123')
-            comment_id: The ID of the comment being edited
+            comment_id: The ID of the comment being edited or deleted
+            action: The verb used in the error message ("edit" or "delete")
 
         Raises:
             ValueError: If the project is internal-only and the target
@@ -352,8 +356,8 @@ class CommentsMixin(JiraClient):
                 f"Comment {comment_id} on issue {issue_key} is PUBLIC "
                 f"(customer-visible). {issue_key}'s project is configured "
                 "as internal-only (JIRA_INTERNAL_ONLY_PROJECTS), so "
-                "automation may not edit public comments there — a human "
-                "must edit client-facing content directly in Jira. Post a "
+                f"automation may not {action} public comments there — a human "
+                f"must {action} client-facing content directly in Jira. Post a "
                 "new internal note (public=False) instead if you need to "
                 "add information."
             )
@@ -690,3 +694,57 @@ class CommentsMixin(JiraClient):
                 f"Error editing comment {comment_id} on issue {issue_key}: {str(e)}"
             )
             raise Exception(f"Error editing comment: {str(e)}") from e
+
+    def delete_comment(self, issue_key: str, comment_id: str) -> dict[str, Any]:
+        """Delete a comment from an issue.
+
+        Args:
+            issue_key: The issue key (e.g. 'PROJ-123')
+            comment_id: The ID of the comment to delete
+
+        Returns:
+            Confirmation dict with success status, issue_key, and comment_id
+
+        Raises:
+            ValueError: If issue_key's project is listed in
+                JIRA_INTERNAL_ONLY_PROJECTS and the target comment is
+                currently public (customer-visible)
+            Exception: If the comment does not exist, the user may not
+                delete it, the target comment's visibility cannot be
+                verified for an internal-only project, or the request fails
+        """
+        self._enforce_internal_only_edit(issue_key, comment_id, action="delete")
+
+        resource = f"issue/{path_segment(issue_key)}/comment/{path_segment(comment_id)}"
+        try:
+            if self.config.is_cloud:
+                self._delete_api3(resource)
+            else:
+                self.jira.delete(self.jira.resource_url(resource))
+            return {
+                "success": True,
+                "issue_key": issue_key,
+                "comment_id": comment_id,
+            }
+        except HTTPError as http_err:
+            status_code = (
+                http_err.response.status_code if http_err.response is not None else None
+            )
+            if status_code == 404:
+                raise Exception(
+                    f"Comment {comment_id} not found on issue {issue_key}: {http_err}"
+                ) from http_err
+            if status_code == 403:
+                raise Exception(
+                    f"Permission denied deleting comment "
+                    f"{comment_id} on issue {issue_key}: {http_err}"
+                ) from http_err
+            logger.error(
+                f"Error deleting comment {comment_id} on issue {issue_key}: {http_err}"
+            )
+            raise Exception(f"Error deleting comment: {http_err}") from http_err
+        except Exception as e:
+            logger.error(
+                f"Error deleting comment {comment_id} on issue {issue_key}: {str(e)}"
+            )
+            raise Exception(f"Error deleting comment: {str(e)}") from e
